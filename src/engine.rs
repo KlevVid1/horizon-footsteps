@@ -26,6 +26,16 @@ pub struct AcousticDef {
     pub walk: &'static [Layer],
     pub run: &'static [Layer],
     pub wander: &'static [Layer],
+    pub land: &'static [Layer],
+}
+
+/// Which event set of an acoustic to evaluate.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum LayerKind {
+    Walk,
+    Run,
+    Wander,
+    Land,
 }
 
 pub struct PrimitiveEntry {
@@ -84,9 +94,15 @@ pub struct PlayLayer {
 pub struct StepInput<'a> {
     /// Block id (`minecraft:oak_planks`), when the host could name it.
     pub block: Option<&'a str>,
+    /// Materials of the first blockmap tag containing the block, when the
+    /// host's merged tags answered (exact block entries win over tags).
+    pub tag_materials: Option<&'static str>,
     /// Vanilla step sound event the game is about to play.
     pub sound: &'a str,
     pub volume: f32,
+    /// Vanilla factor already applied to `volume` (0.15 for steps, 0.5 for
+    /// fall sounds; muffled steps use 0.05 and are handled separately).
+    pub step_factor: f32,
     pub pitch: f32,
     pub muffled: bool,
     pub sneaking: bool,
@@ -107,6 +123,7 @@ pub fn resolve_materials(
     blockmap: &[(&'static str, &'static str)],
     primitivemap: &[PrimitiveEntry],
     block: Option<&str>,
+    tag_materials: Option<&'static str>,
     sound: &str,
     volume: f32,
     pitch: f32,
@@ -116,6 +133,9 @@ pub fn resolve_materials(
         if let Some((_, v)) = blockmap.iter().find(|(k, _)| *k == b) {
             return Some(materials_of(v));
         }
+    }
+    if let Some(t) = tag_materials {
+        return Some(t);
     }
     // SoundType volume/pitch recovered from the event's step factors
     // (vanilla: 0.15 dry / 0.05 muffled, muffled pitch x0.8).
@@ -201,18 +221,52 @@ pub fn decide(
     acoustics: &[AcousticDef],
     input: &StepInput<'_>,
 ) -> Decision {
+    decide_inner(blockmap, primitivemap, acoustics, input, None, 1.0)
+}
+
+/// Decide a landing (fall sound): the material's `land` layers, falling
+/// back to walk. The caller feeds the fall sound's volume/pitch with
+/// `step_factor` 0.5.
+pub fn decide_land(
+    blockmap: &[(&'static str, &'static str)],
+    primitivemap: &[PrimitiveEntry],
+    acoustics: &[AcousticDef],
+    input: &StepInput<'_>,
+) -> Decision {
+    decide_inner(blockmap, primitivemap, acoustics, input, Some(LayerKind::Land), 1.0)
+}
+
+/// Decide an idle weight-shift (`wander` layers), played quietly.
+pub fn decide_wander(
+    blockmap: &[(&'static str, &'static str)],
+    primitivemap: &[PrimitiveEntry],
+    acoustics: &[AcousticDef],
+    input: &StepInput<'_>,
+) -> Decision {
+    decide_inner(blockmap, primitivemap, acoustics, input, Some(LayerKind::Wander), 0.5)
+}
+
+fn decide_inner(
+    blockmap: &[(&'static str, &'static str)],
+    primitivemap: &[PrimitiveEntry],
+    acoustics: &[AcousticDef],
+    input: &StepInput<'_>,
+    kind: Option<LayerKind>,
+    accent: f32,
+) -> Decision {
     let mats = resolve_materials(
         blockmap,
         primitivemap,
         input.block,
+        input.tag_materials,
         input.sound,
         input.volume,
         input.pitch,
         input.muffled,
     );
-    if input.swimming {
+    if kind.is_none() && input.swimming {
         // Presence replaces muffled wading steps with its swim_water acoustic.
-        return play_material(acoustics, "swim_water", input, 1.0);
+        return play_material(acoustics, "swim_water", input, LayerKind::Walk, 1.0);
     }
     let Some(mats) = mats else {
         return Decision::Vanilla;
@@ -228,12 +282,12 @@ pub fn decide(
         // Presence grows a foliage/brush layer over messy ground; without a
         // foliage lookup the honest equivalent is the brush-through layer.
         let mats = "brush";
-        return play_material(acoustics, mats, input, 1.0);
+        return play_material(acoustics, mats, input, kind.unwrap_or(LayerKind::Walk), accent);
     }
 
     let mut parts = mats.split(',').map(str::trim).filter(|s| !s.is_empty());
     let primary = parts.next().unwrap_or("");
-    let mut decision = play_material(acoustics, primary, input, 1.0);
+    let mut decision = play_material(acoustics, primary, input, kind.unwrap_or(LayerKind::Walk), accent);
     // Secondary materials (e.g. granite -> "stone,ore") accent the step
     // occasionally, quieter, as in Presence's layered associations.
     if let Decision::Play(layers) = &mut decision {
@@ -241,7 +295,7 @@ pub fn decide(
         for extra in parts {
             if rng.percent() < 25.0 {
                 if let Decision::Play(mut extra_layers) =
-                    play_material_inner(acoustics, extra, input, 0.45, &mut rng)
+                    play_material_inner(acoustics, extra, input, kind.unwrap_or(LayerKind::Walk), 0.45, &mut rng)
                 {
                     layers.append(&mut extra_layers);
                 }
@@ -255,16 +309,18 @@ fn play_material(
     acoustics: &[AcousticDef],
     material: &str,
     input: &StepInput<'_>,
+    kind: LayerKind,
     accent: f32,
 ) -> Decision {
     let mut rng = Rng::new(input.seed ^ 0x51AB);
-    play_material_inner(acoustics, material, input, accent, &mut rng)
+    play_material_inner(acoustics, material, input, kind, accent, &mut rng)
 }
 
 fn play_material_inner(
     acoustics: &[AcousticDef],
     material: &str,
     input: &StepInput<'_>,
+    kind: LayerKind,
     accent: f32,
     rng: &mut Rng,
 ) -> Decision {
@@ -272,10 +328,12 @@ fn play_material_inner(
         return Decision::Vanilla;
     };
     let running = input.speed > 4.5;
-    let layers = if running && !def.run.is_empty() {
-        def.run
-    } else {
-        def.walk
+    let layers = match kind {
+        LayerKind::Land if !def.land.is_empty() => def.land,
+        LayerKind::Wander if !def.wander.is_empty() => def.wander,
+        LayerKind::Run if !def.run.is_empty() => def.run,
+        _ if kind == LayerKind::Walk && running && !def.run.is_empty() => def.run,
+        _ => def.walk,
     };
     if layers.is_empty() {
         // Named material with an empty event set: the acoustic is silent.
@@ -288,7 +346,7 @@ fn play_material_inner(
     let base_vol = if input.muffled {
         (input.volume / 0.05).clamp(0.2, 2.0)
     } else {
-        (input.volume / 0.15).clamp(0.2, 2.0)
+        (input.volume / input.step_factor.max(0.01)).clamp(0.2, 2.0)
     };
     let sneak = if input.sneaking { 0.4 } else { 1.0 };
     let vol_scale = base_vol * sneak * accent;
@@ -316,11 +374,22 @@ mod tests {
         chance: 100.0,
         group: 0,
     }];
+    static L_LAND: &[Layer] = &[Layer {
+        sound: "presencefootsteps:pf_presence.stone.stone_run",
+        vol_min: 100.0,
+        vol_max: 100.0,
+        pitch_min: 100.0,
+        pitch_max: 100.0,
+        delay_ticks: 0,
+        chance: 100.0,
+        group: 0,
+    }];
     static ACOUSTICS: &[AcousticDef] = &[AcousticDef {
         material: "stone",
         walk: L_STONE,
         run: &[],
         wander: &[],
+        land: L_LAND,
     }];
     static BLOCKS: &[(&str, &str)] = &[
         ("minecraft:stone", "stone"),
@@ -333,7 +402,7 @@ mod tests {
     ];
 
     fn input<'a>(block: Option<&'a str>, sound: &'a str) -> StepInput<'a> {
-        StepInput { block, sound, volume: 0.15, pitch: 1.0, muffled: false, sneaking: false, swimming: false, speed: 3.0, seed: 42 }
+        StepInput { block, tag_materials: None, sound, volume: 0.15, step_factor: 0.15, pitch: 1.0, muffled: false, sneaking: false, swimming: false, speed: 3.0, seed: 42 }
     }
 
     #[test]
@@ -366,7 +435,7 @@ mod tests {
         // SoundType pitch 1.5 -> event pitch 1.5 (dry), substrate 1.00_1.50.
         let mut i = input(None, "minecraft:block.stone.step");
         i.pitch = 1.5;
-        let m = resolve_materials(BLOCKS, PRIM, None, "minecraft:block.stone.step", 0.15, 1.5, false);
+        let m = resolve_materials(BLOCKS, PRIM, None, None, "minecraft:block.stone.step", 0.15, 1.5, false);
         assert_eq!(m, Some("hardmetal"));
         let _ = i;
     }
@@ -375,6 +444,32 @@ mod tests {
     fn unknown_everything_is_vanilla() {
         let d = decide(BLOCKS, PRIM, ACOUSTICS, &input(Some("mymod:x"), "mymod:nope.step"));
         assert_eq!(d, Decision::Vanilla);
+    }
+
+    #[test]
+    fn tag_materials_beat_primitive_but_not_exact_block() {
+        let mut i = input(Some("mymod:planks"), "minecraft:block.stone.step");
+        i.tag_materials = Some("wood");
+        let m = resolve_materials(BLOCKS, PRIM, i.block, i.tag_materials, i.sound, 0.15, 1.0, false);
+        assert_eq!(m, Some("wood"));
+        // Exact blockmap entry still wins over the tag.
+        let m = resolve_materials(BLOCKS, PRIM, Some("minecraft:stone"), Some("wood"), "x", 0.15, 1.0, false);
+        assert_eq!(m, Some("stone"));
+    }
+
+    #[test]
+    fn land_uses_land_layers_with_fall_factor() {
+        let mut i = input(Some("minecraft:stone"), "minecraft:block.stone.fall");
+        i.step_factor = 0.5;
+        i.volume = 0.5;
+        let d = decide_land(BLOCKS, PRIM, ACOUSTICS, &i);
+        match d {
+            Decision::Play(l) => {
+                assert_eq!(l[0].sound, "presencefootsteps:pf_presence.stone.stone_run");
+                assert!((l[0].volume - 1.0).abs() < 0.01, "{}", l[0].volume);
+            }
+            other => panic!("expected Play, got {other:?}"),
+        }
     }
 
     #[test]

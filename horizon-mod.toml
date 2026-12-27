@@ -1,6 +1,6 @@
 id = "presencefootsteps"
 name = "Presence Footsteps"
-version = "1.0.0"
+version = "1.1.0"
 description = "Richer footsteps for Horizon: each block gets its own recorded step sounds — creaking wood, tapping stone, rustling grass — instead of vanilla's short samples."
 authors = ["Presence Footsteps port to Horizon"]
 license = "PolyForm-Shield-1.0.0"

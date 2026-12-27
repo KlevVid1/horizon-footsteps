@@ -16,9 +16,10 @@ sound and volume/pitch the game is about to play, and the
 muffled/sneaking/swimming flags. This mod:
 
 1. Resolves the block's Presence material — exact block from
-   `blockmap.json` first, then `primitivemap.json` by vanilla step sound
-   (with its `volume_pitch` substrate), so blocks from other mods that use
-   vanilla sound types also get material sounds.
+   `blockmap.json` first, then the block's tags (`#minecraft:planks`, …)
+   via the host's merged-tag membership, then `primitivemap.json` by
+   vanilla step sound (with its `volume_pitch` substrate), so blocks from
+   other mods that use vanilla sound types also get material sounds.
 2. Evaluates the material's acoustic from `config/acoustics/*.json`:
    basic layers with volume/pitch percent rolls, simultaneous layers,
    delayed echoes, chance layers and weighted probability picks.
@@ -29,10 +30,21 @@ muffled/sneaking/swimming flags. This mod:
 `NOT_EMITTER` blocks stay silent, `VANILLA` and unknown blocks keep the
 vanilla sound, and wading/swimming steps use the `swim_water` acoustic.
 
+Two more moments are covered outside the per-step hook:
+
+- **Other entities.** The `play_sound` hook sees every sound the client
+  starts, so block step and fall sounds from other players and mobs are
+  re-voiced too — from the primitivemap alone (no world at hand inside
+  the sound engine), keeping the first acoustic layer. Landing thuds
+  (`land`) for everyone, local player included, come from here as well.
+- **Idle shifts.** Standing still for a couple of seconds starts playing
+  the material's `wander` layers under your feet, repeating while idle.
+
 ## Project layout
 
-- `src/lib.rs` — the Horizon hooks (`entity_footstep`, `client_tick_post`
-  for speed sampling).
+- `src/lib.rs` — the Horizon hooks: `entity_footstep` (local steps),
+  `play_sound` (other entities' steps and all landings), and
+  `client_tick_post` (speed sampling and idle `wander`).
 - `src/engine.rs` — pure Rust selection logic, unit-tested without the game.
 - `src/data.rs` — generated tables (937 blocks, 134 sound types, 83 materials).
 - `tools/generate_tables.py` — regenerates `src/data.rs` and copies the
@@ -67,16 +79,15 @@ Rust code is new work written against Horizon's public mod API.
 
 ## Limitations vs. the Java mod
 
-- Only the local player's own footsteps: the Horizon hook does not yet
-  cover other entities (mobs, other players), so quadruped/winged/golem
-  locomotion sounds and footsteps heard from other players are absent.
-- No landing (`land`) or idle-weight-shift (`wander`) layers: the hook
-  fires per step only. Walk/run, delayed layers and probability picks
-  are ported.
-- Blockmap tag keys (`#minecraft:planks`, …) are skipped — the footstep
-  event carries no tag data. Blocks covered only by a tag fall back to
-  the primitivemap by their vanilla sound type, which resolves to the
-  same material in practice.
+- Other players' and mobs' footsteps go through `play_sound`, which has
+  no world at hand: they are re-voiced from the primitivemap by sound
+  type only, with a single layer and no walk/run distinction, and
+  quadruped/winged/golem locomotion is not distinguished.
+- Landing and idle-`wander` timings are approximations (wander starts
+  after ~2.5 s idle and repeats every ~5 s); biome variance and
+  equipment-based layers from the Java mod are not ported.
+- The `*.wet` blockmap substrate (wet variants of ground materials) is
+  not applied.
 - Secondary materials (`granite -> stone,ore`) play as an occasional
   quieter accent layer (25% chance), approximating Presence's layered
   associations.
