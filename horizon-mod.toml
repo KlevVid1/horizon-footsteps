@@ -1,0 +1,16 @@
+id = "presencefootsteps"
+name = "Presence Footsteps"
+version = "1.0.0"
+description = "Richer footsteps for Horizon: each block gets its own recorded step sounds — creaking wood, tapping stone, rustling grass — instead of vanilla's short samples."
+authors = ["Presence Footsteps port to Horizon"]
+license = "PolyForm-Shield-1.0.0"
+credits = "Port of Presence Footsteps by Sollace and contributors (https://github.com/Sollace/Presence-Footsteps); sound packs and JSON tables included under the PolyForm Shield License 1.0.0, see LICENSE-PRESENCE-FOOTSTEPS."
+homepage = "https://github.com/Sollace/Presence-Footsteps"
+api = "0.2"
+side = "client"
+capabilities = ["registries"]
+
+[native]
+game = "26.4.1"
+horizon = "0342a42bd8279d6d5ba4b06ef6f3271b797f5667"
+mixins = "4b21053b491513f3991272cca1898e39889de06c"
